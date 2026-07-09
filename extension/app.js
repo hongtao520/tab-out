@@ -43,6 +43,7 @@ async function fetchOpenTabs() {
       id:       t.id,
       url:      t.url,
       title:    t.title,
+      favIconUrl: t.favIconUrl || '',
       windowId: t.windowId,
       active:   t.active,
       // Flag Tab Out's own pages so we can detect duplicate new tabs
@@ -231,6 +232,7 @@ async function saveTabForLater(tab) {
     id:        Date.now().toString(),
     url:       tab.url,
     title:     tab.title,
+    favIconUrl: tab.favIconUrl || '',
     savedAt:   new Date().toISOString(),
     completed: false,
     dismissed: false,
@@ -277,6 +279,20 @@ async function checkOffSavedTab(id) {
 async function dismissSavedTab(id) {
   const { deferred = [] } = await chrome.storage.local.get('deferred');
   const tab = deferred.find(t => t.id === id);
+  if (tab) {
+    tab.dismissed = true;
+    await chrome.storage.local.set({ deferred });
+  }
+}
+
+/**
+ * deleteArchivedTab(id)
+ *
+ * Removes an archived tab from the archive by marking it dismissed.
+ */
+async function deleteArchivedTab(id) {
+  const { deferred = [] } = await chrome.storage.local.get('deferred');
+  const tab = deferred.find(t => t.id === id && t.completed);
   if (tab) {
     tab.dismissed = true;
     await chrome.storage.local.set({ deferred });
@@ -470,6 +486,17 @@ function checkAndShowEmptyState() {
   if (countEl) countEl.textContent = '0 domains';
 }
 
+function removeChipAndMaybeCard(chip) {
+  if (!chip) return;
+
+  const card = chip.closest('.mission-card');
+  chip.remove();
+
+  if (card && card.querySelectorAll('.page-chip[data-action="focus-tab"]').length === 0) {
+    animateCardOut(card);
+  }
+}
+
 /**
  * timeAgo(dateStr)
  *
@@ -511,6 +538,19 @@ function getDateDisplay() {
     month:   'long',
     day:     'numeric',
   });
+}
+
+function getTimeDisplay(date = new Date()) {
+  const hours = String(date.getHours()).padStart(2, '0');
+  const minutes = String(date.getMinutes()).padStart(2, '0');
+  return `${hours}:${minutes}`;
+}
+
+function submitWebSearch(e) {
+  e.preventDefault();
+  const query = e.target.elements.webSearchInput.value.trim();
+  if (!query) return;
+  window.location.href = `https://www.google.com/search?q=${encodeURIComponent(query)}`;
 }
 
 
@@ -691,6 +731,32 @@ function smartTitle(title, url) {
   return title || url;
 }
 
+function escapeAttr(value) {
+  return String(value || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+}
+
+function getDomainFaviconUrl(tab, size = 16) {
+  let domain = '';
+  try { domain = new URL(tab.url).hostname; } catch {}
+  return domain ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(domain)}&sz=${size}` : '';
+}
+
+function getFaviconUrl(tab, size = 16) {
+  return (tab && tab.favIconUrl) || getDomainFaviconUrl(tab || {}, size);
+}
+
+function renderFaviconImg(tab, size = 16) {
+  const faviconUrl = getFaviconUrl(tab, size);
+  if (!faviconUrl) return '';
+
+  const fallbackUrl = getDomainFaviconUrl(tab || {}, size);
+  const fallbackAttr = fallbackUrl && fallbackUrl !== faviconUrl
+    ? ` data-fallback-src="${escapeAttr(fallbackUrl)}" onerror="this.onerror=null;this.src=this.dataset.fallbackSrc"`
+    : ` onerror="this.style.display='none'"`;
+
+  return `<img class="chip-favicon" src="${escapeAttr(faviconUrl)}" alt=""${fallbackAttr}>`;
+}
+
 
 /* ----------------------------------------------------------------
    SVG ICON STRINGS
@@ -765,11 +831,8 @@ function buildOverflowChips(hiddenTabs, urlCounts = {}) {
     const chipClass = count > 1 ? ' chip-has-dupes' : '';
     const safeUrl   = (tab.url || '').replace(/"/g, '&quot;');
     const safeTitle = label.replace(/"/g, '&quot;');
-    let domain = '';
-    try { domain = new URL(tab.url).hostname; } catch {}
-    const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
     return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" title="${safeTitle}">
-      ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
+      ${renderFaviconImg(tab)}
       <span class="chip-text">${label}</span>${dupeTag}
       <div class="chip-actions">
         <button class="chip-action chip-save" data-action="defer-single-tab" data-tab-url="${safeUrl}" data-tab-title="${safeTitle}" title="Save for later">
@@ -846,11 +909,8 @@ function renderDomainCard(group) {
     const chipClass = count > 1 ? ' chip-has-dupes' : '';
     const safeUrl   = (tab.url || '').replace(/"/g, '&quot;');
     const safeTitle = label.replace(/"/g, '&quot;');
-    let domain = '';
-    try { domain = new URL(tab.url).hostname; } catch {}
-    const faviconUrl = domain ? `https://www.google.com/s2/favicons?domain=${domain}&sz=16` : '';
     return `<div class="page-chip clickable${chipClass}" data-action="focus-tab" data-tab-url="${safeUrl}" title="${safeTitle}">
-      ${faviconUrl ? `<img class="chip-favicon" src="${faviconUrl}" alt="" onerror="this.style.display='none'">` : ''}
+      ${renderFaviconImg(tab)}
       <span class="chip-text">${label}</span>${dupeTag}
       <div class="chip-actions">
         <button class="chip-action chip-save" data-action="defer-single-tab" data-tab-url="${safeUrl}" data-tab-title="${safeTitle}" title="Save for later">
@@ -910,6 +970,7 @@ function renderDomainCard(group) {
  */
 async function renderDeferredColumn() {
   const column         = document.getElementById('deferredColumn');
+  const dashboard      = document.getElementById('dashboardColumns');
   const list           = document.getElementById('deferredList');
   const empty          = document.getElementById('deferredEmpty');
   const countEl        = document.getElementById('deferredCount');
@@ -925,10 +986,12 @@ async function renderDeferredColumn() {
     // Hide the entire column if there's nothing to show
     if (active.length === 0 && archived.length === 0) {
       column.style.display = 'none';
+      if (dashboard) dashboard.classList.remove('has-deferred');
       return;
     }
 
     column.style.display = 'block';
+    if (dashboard) dashboard.classList.add('has-deferred');
 
     // Render active checklist items
     if (active.length > 0) {
@@ -966,15 +1029,16 @@ async function renderDeferredColumn() {
 function renderDeferredItem(item) {
   let domain = '';
   try { domain = new URL(item.url).hostname.replace(/^www\./, ''); } catch {}
-  const faviconUrl = `https://www.google.com/s2/favicons?domain=${domain}&sz=16`;
   const ago = timeAgo(item.savedAt);
+  const safeTitle = (item.title || '').replace(/"/g, '&quot;');
 
   return `
     <div class="deferred-item" data-deferred-id="${item.id}">
       <input type="checkbox" class="deferred-checkbox" data-action="check-deferred" data-deferred-id="${item.id}">
+      ${renderFaviconImg(item)}
       <div class="deferred-info">
-        <a href="${item.url}" target="_blank" rel="noopener" class="deferred-title" title="${(item.title || '').replace(/"/g, '&quot;')}">
-          <img src="${faviconUrl}" alt="" style="width:14px;height:14px;vertical-align:-2px;margin-right:4px" onerror="this.style.display='none'">${item.title || item.url}
+        <a href="${item.url}" target="_blank" rel="noopener" class="deferred-title" title="${safeTitle}">
+          ${item.title || item.url}
         </a>
         <div class="deferred-meta">
           <span>${domain}</span>
@@ -994,12 +1058,17 @@ function renderDeferredItem(item) {
  */
 function renderArchiveItem(item) {
   const ago = item.completedAt ? timeAgo(item.completedAt) : timeAgo(item.savedAt);
+  const safeTitle = (item.title || '').replace(/"/g, '&quot;');
   return `
-    <div class="archive-item">
-      <a href="${item.url}" target="_blank" rel="noopener" class="archive-item-title" title="${(item.title || '').replace(/"/g, '&quot;')}">
+    <div class="archive-item" data-archive-id="${item.id}">
+      ${renderFaviconImg(item)}
+      <a href="${item.url}" target="_blank" rel="noopener" class="archive-item-title" title="${safeTitle}">
         ${item.title || item.url}
       </a>
       <span class="archive-item-date">${ago}</span>
+      <button class="archive-delete" data-action="delete-archived" data-deferred-id="${item.id}" title="Delete archived tab">
+        <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" /></svg>
+      </button>
     </div>`;
 }
 
@@ -1023,8 +1092,10 @@ async function renderStaticDashboard() {
   // --- Header ---
   const greetingEl = document.getElementById('greeting');
   const dateEl     = document.getElementById('dateDisplay');
+  const timeEl     = document.getElementById('timeDisplay');
   if (greetingEl) greetingEl.textContent = getGreeting();
   if (dateEl)     dateEl.textContent     = getDateDisplay();
+  if (timeEl)     timeEl.textContent     = getTimeDisplay();
 
   // --- Fetch tabs ---
   await fetchOpenTabs();
@@ -1181,6 +1252,11 @@ async function renderDashboard() {
    instead of one per door.
    ---------------------------------------------------------------- */
 
+const webSearchForm = document.getElementById('webSearchForm');
+if (webSearchForm) {
+  webSearchForm.addEventListener('submit', submitWebSearch);
+}
+
 document.addEventListener('click', async (e) => {
   // Walk up the DOM to find the nearest element with data-action
   const actionEl = e.target.closest('[data-action]');
@@ -1244,15 +1320,7 @@ document.addEventListener('click', async (e) => {
       chip.style.opacity    = '0';
       chip.style.transform  = 'scale(0.8)';
       setTimeout(() => {
-        chip.remove();
-        // If the card now has no tabs, remove it too
-        const parentCard = document.querySelector('.mission-card:has(.mission-pages:empty)');
-        if (parentCard) animateCardOut(parentCard);
-        document.querySelectorAll('.mission-card').forEach(c => {
-          if (c.querySelectorAll('.page-chip[data-action="focus-tab"]').length === 0) {
-            animateCardOut(c);
-          }
-        });
+        removeChipAndMaybeCard(chip);
       }, 200);
     }
 
@@ -1273,7 +1341,8 @@ document.addEventListener('click', async (e) => {
 
     // Save to chrome.storage.local
     try {
-      await saveTabForLater({ url: tabUrl, title: tabTitle });
+      const existingTab = openTabs.find(t => t.url === tabUrl);
+      await saveTabForLater({ url: tabUrl, title: tabTitle, favIconUrl: existingTab?.favIconUrl || '' });
     } catch (err) {
       console.error('[tab-out] Failed to save tab:', err);
       showToast('Failed to save tab');
@@ -1292,7 +1361,7 @@ document.addEventListener('click', async (e) => {
       chip.style.transition = 'opacity 0.2s, transform 0.2s';
       chip.style.opacity    = '0';
       chip.style.transform  = 'scale(0.8)';
-      setTimeout(() => chip.remove(), 200);
+      setTimeout(() => removeChipAndMaybeCard(chip), 200);
     }
 
     showToast('Saved for later');
@@ -1336,6 +1405,24 @@ document.addEventListener('click', async (e) => {
         item.remove();
         renderDeferredColumn();
       }, 300);
+    }
+    return;
+  }
+
+  // ---- Delete an archived saved tab ----
+  if (action === 'delete-archived') {
+    const id = actionEl.dataset.deferredId;
+    if (!id) return;
+
+    await deleteArchivedTab(id);
+
+    const item = actionEl.closest('.archive-item');
+    if (item) {
+      item.classList.add('removing');
+      setTimeout(() => {
+        item.remove();
+        renderDeferredColumn();
+      }, 220);
     }
     return;
   }

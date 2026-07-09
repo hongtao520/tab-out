@@ -26,7 +26,18 @@
       <!-- "Friday, April 4, 2026" — written by getDateDisplay() in app.js -->
       <div class="date" id="dateDisplay"></div>
     </div>
+    <div class="header-time" id="timeDisplay"></div>
   </header>
+
+  <section class="search-hero" aria-label="Search the web">
+    <form class="web-search" id="webSearchForm">
+      <svg class="web-search-icon" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
+        <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+      </svg>
+      <input id="webSearchInput" name="webSearchInput" type="search" autocomplete="off" placeholder="Search the web...">
+    </form>
+    <p class="personal-motto">keep looking,don't settle</p>
+  </section>
 
   <!-- ================================================================
        TAB OUT DUPES BANNER — appears when you have extra Tab Out tabs open
